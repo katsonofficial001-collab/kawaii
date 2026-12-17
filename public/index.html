@@ -1,0 +1,362 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#2a2136">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>kawaii terminal</title>
+<link rel="manifest" href="/manifest.json" crossorigin="use-credentials">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&display=swap">
+<link rel="stylesheet" href="/vendor/xterm.css">
+<style>
+  :root {
+    --bg: #2a2136;
+    --panel: #352a45;
+    --panel-2: #43345a;
+    --line: #6b4c8a;
+    --pink: #ff9ecb;
+    --pink-soft: #ffd6e8;
+    --lav: #d7a8ff;
+    --mint: #b5ead7;
+    --text: #f3e8ff;
+    --muted: #a995c4;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    overflow: hidden; overscroll-behavior: none;
+    font-family: "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
+  }
+  #app {
+    display: flex; flex-direction: column; height: 100dvh;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  }
+
+  /* top bar */
+  #bar {
+    display: flex; align-items: center; gap: 6px; padding: 6px 8px;
+    background: var(--panel); border-bottom: 2px solid var(--line);
+  }
+  #face { color: var(--pink); font-weight: 600; white-space: nowrap; font-size: 14px; }
+  #dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); flex: none; }
+  #dot.on { background: var(--mint); }
+  #dot.wait { background: var(--pink); }
+  #tabs { display: flex; gap: 5px; overflow-x: auto; flex: 1; min-width: 0; scrollbar-width: none; }
+  #tabs::-webkit-scrollbar { display: none; }
+  .tab, .btn {
+    font: inherit; font-size: 13px; color: var(--text); background: var(--panel-2);
+    border: 2px solid transparent; border-radius: 999px; padding: 4px 11px; cursor: pointer; flex: none;
+    min-height: 30px;
+  }
+  .tab.active { border-color: var(--pink); color: var(--pink-soft); }
+  .tab .x { margin-left: 6px; color: var(--pink); }
+  .btn { padding: 4px 9px; }
+  .btn:focus-visible, .tab:focus-visible, .key:focus-visible { outline: 3px solid var(--lav); outline-offset: 1px; }
+
+  /* terminal */
+  #term { flex: 1; min-height: 0; padding: 4px 6px; background: var(--bg); }
+  #term .xterm { height: 100%; }
+  #term .xterm-viewport { background-color: var(--bg) !important; }
+
+  /* extra keys, laid out like Termux */
+  #keys { display: grid; grid-template-columns: repeat(7, 1fr); gap: 5px; padding: 6px; background: var(--panel); border-top: 2px solid var(--line); }
+  .key {
+    font: inherit; font-size: 13px; font-weight: 600; color: var(--text); background: var(--panel-2);
+    border: 0; border-radius: 12px; min-height: 38px; padding: 0; cursor: pointer; user-select: none; touch-action: manipulation;
+  }
+  .key:active { background: var(--line); }
+  .key.on { background: var(--pink); color: var(--bg); }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="bar">
+    <span id="dot" class="wait" title="connection"></span>
+    <span id="face">(｡•ᴗ•｡)</span>
+    <div id="tabs" role="tablist"></div>
+    <button class="btn" id="paste" title="Paste" aria-label="Paste">paste</button>
+    <button class="btn" id="copy" title="Copy selection" aria-label="Copy">copy</button>
+    <button class="btn" id="smaller" title="Smaller text" aria-label="Smaller text">A-</button>
+    <button class="btn" id="bigger" title="Bigger text" aria-label="Bigger text">A+</button>
+    <a class="btn" id="logout" href="/logout" title="Log out" aria-label="Log out" style="text-decoration:none">exit</a>
+  </div>
+  <div id="term"></div>
+  <div id="keys">
+    <button class="key" data-k="ESC">ESC</button>
+    <button class="key" data-k="/">/</button>
+    <button class="key" data-k="-">-</button>
+    <button class="key" data-k="HOME">HOME</button>
+    <button class="key" data-k="UP">&#8593;</button>
+    <button class="key" data-k="END">END</button>
+    <button class="key" data-k="PGUP">PGUP</button>
+    <button class="key" data-k="TAB">TAB</button>
+    <button class="key" data-k="CTRL" id="k-ctrl">CTRL</button>
+    <button class="key" data-k="ALT" id="k-alt">ALT</button>
+    <button class="key" data-k="LEFT">&#8592;</button>
+    <button class="key" data-k="DOWN">&#8595;</button>
+    <button class="key" data-k="RIGHT">&#8594;</button>
+    <button class="key" data-k="PGDN">PGDN</button>
+  </div>
+</div>
+
+<script src="/vendor/xterm.js"></script>
+<script src="/vendor/addon-fit.js"></script>
+<script src="/vendor/addon-web-links.js"></script>
+<script>
+(function () {
+  'use strict';
+
+  // ---------- storage helpers ----------
+  function load(key, fallback) {
+    try { var v = localStorage.getItem(key); return v === null ? fallback : JSON.parse(v); } catch (e) { return fallback; }
+  }
+  function save(key, val) { try { localStorage.setItem(key, JSON.stringify(val)); } catch (e) {} }
+  function newId() {
+    var a = new Uint8Array(12); crypto.getRandomValues(a);
+    return Array.prototype.map.call(a, function (b) { return ('0' + b.toString(16)).slice(-2); }).join('');
+  }
+
+  // ---------- sessions (tabs) ----------
+  var sessions = load('kt.sessions', null);
+  if (!Array.isArray(sessions) || !sessions.length) sessions = [{ id: newId(), name: '1' }];
+  var active = Math.min(load('kt.active', 0), sessions.length - 1);
+  function persist() { save('kt.sessions', sessions); save('kt.active', active); }
+  persist();
+
+  // ---------- terminal ----------
+  var fontSize = load('kt.font', 15);
+  var term = new Terminal({
+    fontFamily: '"JetBrains Mono", ui-monospace, Menlo, Consolas, monospace',
+    fontSize: fontSize,
+    cursorBlink: true,
+    cursorStyle: 'block',
+    scrollback: 5000,
+    allowProposedApi: true,
+    theme: {
+      background: '#2a2136', foreground: '#f3e8ff', cursor: '#ff9ecb', cursorAccent: '#2a2136',
+      selectionBackground: '#6b4c8a',
+      black: '#3b3150', red: '#ff8fab', green: '#b5ead7', yellow: '#ffeaa7',
+      blue: '#a0c4ff', magenta: '#d7a8ff', cyan: '#9bf6ff', white: '#f3e8ff',
+      brightBlack: '#6c5b8a', brightRed: '#ffb3c6', brightGreen: '#c7f9e3', brightYellow: '#fff3bf',
+      brightBlue: '#bdd7ff', brightMagenta: '#e7c6ff', brightCyan: '#c4faff', brightWhite: '#ffffff'
+    }
+  });
+  var fit = new FitAddon.FitAddon();
+  term.loadAddon(fit);
+  term.loadAddon(new WebLinksAddon.WebLinksAddon());
+  var termEl = document.getElementById('term');
+  term.open(termEl);
+
+  if (term.textarea) {
+    term.textarea.setAttribute('autocapitalize', 'off');
+    term.textarea.setAttribute('autocorrect', 'off');
+    term.textarea.setAttribute('autocomplete', 'off');
+    term.textarea.setAttribute('spellcheck', 'false');
+  }
+
+  function doFit() { try { fit.fit(); } catch (e) {} }
+  doFit();
+
+  // ---------- connection ----------
+  var ws = null, retry = 0, retryTimer = null;
+  var dot = document.getElementById('dot');
+  function setStatus(s) { dot.className = s === 'on' ? 'on' : (s === 'wait' ? 'wait' : ''); }
+
+  function send(obj) {
+    if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj));
+  }
+
+  function connect() {
+    clearTimeout(retryTimer);
+    if (ws) { ws.onclose = null; ws.onmessage = null; try { ws.close(); } catch (e) {} }
+    var s = sessions[active];
+    var proto = location.protocol === 'https:' ? 'wss' : 'ws';
+    setStatus('wait');
+    ws = new WebSocket(proto + '://' + location.host + '/ws?sid=' + encodeURIComponent(s.id) +
+      '&cols=' + term.cols + '&rows=' + term.rows);
+
+    ws.onopen = function () {
+      retry = 0;
+      setStatus('on');
+      term.reset();          // the server replays the recent screen
+      send({ t: 'r', cols: term.cols, rows: term.rows });
+    };
+    ws.onmessage = function (e) { term.write(e.data); };
+    ws.onclose = function (ev) {
+      setStatus('');
+      if (ev.code === 4001) {           // shell exited: start a fresh one in this tab
+        sessions[active].id = newId(); persist();
+        term.reset();
+        retry = 0;
+      }
+      scheduleRetry();
+    };
+    ws.onerror = function () {};
+  }
+
+  function scheduleRetry() {
+    clearTimeout(retryTimer);
+    retry += 1;
+    if (retry >= 3) {
+      fetch('/api/me', { credentials: 'same-origin' }).then(function (r) {
+        if (r.status === 401) location.href = '/login';
+      }).catch(function () {});
+    }
+    var wait = Math.min(1000 * Math.pow(1.6, retry - 1), 8000);
+    retryTimer = setTimeout(connect, retry === 0 ? 0 : wait);
+  }
+
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden && (!ws || ws.readyState > 1)) { retry = 0; connect(); }
+  });
+  window.addEventListener('online', function () { retry = 0; connect(); });
+
+  // ---------- input (with sticky CTRL / ALT) ----------
+  var ctrl = false, alt = false;
+  var ctrlBtn = document.getElementById('k-ctrl'), altBtn = document.getElementById('k-alt');
+  function paintMods() { ctrlBtn.classList.toggle('on', ctrl); altBtn.classList.toggle('on', alt); }
+
+  function sendInput(data) {
+    if (ctrl && data.length === 1) {
+      var c = data.toUpperCase().charCodeAt(0);
+      if (c >= 64 && c <= 95) data = String.fromCharCode(c - 64);
+      ctrl = false;
+    }
+    if (alt) { data = '\x1b' + data; alt = false; }
+    paintMods();
+    send({ t: 'i', d: data });
+  }
+  term.onData(sendInput);
+  term.onResize(function (sz) { send({ t: 'r', cols: sz.cols, rows: sz.rows }); });
+
+  function cursorPrefix() { return term.modes && term.modes.applicationCursorKeysMode ? '\x1bO' : '\x1b['; }
+
+  // ---------- extra keys ----------
+  var keysEl = document.getElementById('keys');
+  function pressKey(k) {
+    switch (k) {
+      case 'CTRL': ctrl = !ctrl; paintMods(); return;
+      case 'ALT': alt = !alt; paintMods(); return;
+      case 'ESC': send({ t: 'i', d: '\x1b' }); break;
+      case 'TAB': send({ t: 'i', d: '\t' }); break;
+      case 'UP': send({ t: 'i', d: cursorPrefix() + 'A' }); break;
+      case 'DOWN': send({ t: 'i', d: cursorPrefix() + 'B' }); break;
+      case 'RIGHT': send({ t: 'i', d: cursorPrefix() + 'C' }); break;
+      case 'LEFT': send({ t: 'i', d: cursorPrefix() + 'D' }); break;
+      case 'HOME': send({ t: 'i', d: cursorPrefix() + 'H' }); break;
+      case 'END': send({ t: 'i', d: cursorPrefix() + 'F' }); break;
+      case 'PGUP': send({ t: 'i', d: '\x1b[5~' }); break;
+      case 'PGDN': send({ t: 'i', d: '\x1b[6~' }); break;
+      default: sendInput(k);
+    }
+  }
+  // pointerdown + preventDefault keeps the soft keyboard open
+  keysEl.addEventListener('pointerdown', function (e) {
+    var b = e.target.closest('.key');
+    if (!b) return;
+    e.preventDefault();
+    pressKey(b.getAttribute('data-k'));
+    term.focus();
+  });
+  // hold arrows / backspace-like keys to repeat
+  var repeatT = null, repeatI = null;
+  keysEl.addEventListener('pointerdown', function (e) {
+    var b = e.target.closest('.key');
+    if (!b) return;
+    var k = b.getAttribute('data-k');
+    if (['UP', 'DOWN', 'LEFT', 'RIGHT', 'PGUP', 'PGDN'].indexOf(k) < 0) return;
+    repeatT = setTimeout(function () { repeatI = setInterval(function () { pressKey(k); }, 70); }, 350);
+  });
+  function stopRepeat() { clearTimeout(repeatT); clearInterval(repeatI); repeatT = repeatI = null; }
+  ['pointerup', 'pointercancel', 'pointerleave'].forEach(function (ev) { keysEl.addEventListener(ev, stopRepeat); });
+
+  // ---------- tabs ----------
+  var tabsEl = document.getElementById('tabs');
+  function renderTabs() {
+    tabsEl.innerHTML = '';
+    sessions.forEach(function (s, i) {
+      var b = document.createElement('button');
+      b.className = 'tab' + (i === active ? ' active' : '');
+      b.setAttribute('role', 'tab');
+      b.textContent = s.name;
+      if (i === active && sessions.length > 1) {
+        var x = document.createElement('span');
+        x.className = 'x'; x.textContent = '\u00d7'; x.setAttribute('aria-label', 'Close session');
+        x.addEventListener('click', function (e) { e.stopPropagation(); closeSession(i); });
+        b.appendChild(x);
+      }
+      b.addEventListener('click', function () { switchTo(i); });
+      tabsEl.appendChild(b);
+    });
+    var plus = document.createElement('button');
+    plus.className = 'tab'; plus.textContent = '+'; plus.setAttribute('aria-label', 'New session');
+    plus.addEventListener('click', addSession);
+    tabsEl.appendChild(plus);
+  }
+  function switchTo(i) {
+    if (i === active) { term.focus(); return; }
+    active = i; persist(); renderTabs(); retry = 0; connect(); term.focus();
+  }
+  function addSession() {
+    var n = sessions.reduce(function (m, s) { return Math.max(m, parseInt(s.name, 10) || 0); }, 0) + 1;
+    sessions.push({ id: newId(), name: String(n) });
+    active = sessions.length - 1; persist(); renderTabs(); retry = 0; connect(); term.focus();
+  }
+  function closeSession(i) {
+    if (sessions.length < 2) return;
+    var closingActive = (i === active);
+    if (closingActive) send({ t: 'kill' });
+    sessions.splice(i, 1);
+    if (!closingActive && i < active) active -= 1;
+    active = Math.max(0, Math.min(active, sessions.length - 1));
+    persist(); renderTabs();
+    if (closingActive) { retry = 0; connect(); }
+    term.focus();
+  }
+  renderTabs();
+
+  // ---------- header buttons ----------
+  document.getElementById('paste').addEventListener('click', function () {
+    if (!navigator.clipboard || !navigator.clipboard.readText) return;
+    navigator.clipboard.readText().then(function (t) { if (t) term.paste(t); term.focus(); }).catch(function () {});
+  });
+  document.getElementById('copy').addEventListener('click', function () {
+    var t = term.getSelection();
+    if (t && navigator.clipboard) navigator.clipboard.writeText(t).catch(function () {});
+    term.focus();
+  });
+  function setFont(n) {
+    fontSize = Math.max(9, Math.min(28, n));
+    term.options.fontSize = fontSize; save('kt.font', fontSize); doFit();
+  }
+  document.getElementById('smaller').addEventListener('click', function () { setFont(fontSize - 1); });
+  document.getElementById('bigger').addEventListener('click', function () { setFont(fontSize + 1); });
+
+  // ---------- layout: follow the on-screen keyboard ----------
+  var appEl = document.getElementById('app');
+  function layout() {
+    var vv = window.visualViewport;
+    if (vv) appEl.style.height = vv.height + 'px';
+    doFit();
+    if (vv) window.scrollTo(0, 0);
+  }
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', layout);
+    window.visualViewport.addEventListener('scroll', layout);
+  }
+  window.addEventListener('resize', layout);
+  if (window.ResizeObserver) new ResizeObserver(doFit).observe(termEl);
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(doFit);
+  layout();
+
+  connect();
+  term.focus();
+})();
+</script>
+</body>
+</html>

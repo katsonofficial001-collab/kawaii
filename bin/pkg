@@ -1,0 +1,112 @@
+#!/bin/bash
+# Termux-style `pkg` for Debian/Ubuntu containers.
+export DEBIAN_FRONTEND=noninteractive
+LIST="${HOME:-/root}/.pkglist"
+
+pink() { printf '\033[38;5;218m%s\033[0m\n' "$*"; }
+
+ensure_lists() {
+  if [ -z "$(find /var/lib/apt/lists -maxdepth 1 -type f -name '*Packages*' -mmin -1440 2>/dev/null | head -n1)" ]; then
+    pink "Updating package lists..."
+    apt-get update -qq || return 1
+  fi
+}
+
+# Termux names -> Debian names
+map_pkg() {
+  case "$1" in
+    python)   echo "python3 python3-pip python3-venv python-is-python3" ;;
+    openssh)  echo "openssh-client" ;;
+    rust)     echo "rustc cargo" ;;
+    nodejs-lts) echo "nodejs" ;;
+    *)        echo "$1" ;;
+  esac
+}
+
+usage() {
+  cat <<'USAGE'
+Usage: pkg <command> [args]
+
+  install <packages>     Install packages
+  uninstall <packages>   Remove packages
+  reinstall <packages>   Reinstall packages
+  update | upgrade       Refresh lists and upgrade everything
+  search <query>         Search for packages
+  show <package>         Show package details
+  files <package>        List files of an installed package
+  list-installed         List installed packages
+  list-all               List all available packages
+  clean                  Clear the package cache
+
+Installed names are remembered in ~/.pkglist and restored after a
+restart when a volume is attached at /root.
+USAGE
+}
+
+cmd="$1"; shift 2>/dev/null
+args=()
+for a in "$@"; do
+  case "$a" in -*) ;; *) args+=("$a") ;; esac
+done
+
+expand() {
+  local out=() p
+  for p in "${args[@]}"; do for q in $(map_pkg "$p"); do out+=("$q"); done; done
+  printf '%s\n' "${out[@]}"
+}
+
+case "$cmd" in
+  install|i|add)
+    [ ${#args[@]} -eq 0 ] && { echo "Usage: pkg install <packages>"; exit 1; }
+    ensure_lists || exit 1
+    mapfile -t real < <(expand)
+    apt-get install -y "${real[@]}" || exit $?
+    touch "$LIST"
+    for p in "${real[@]}"; do grep -qxF "$p" "$LIST" || echo "$p" >> "$LIST"; done
+    ;;
+  reinstall)
+    [ ${#args[@]} -eq 0 ] && { echo "Usage: pkg reinstall <packages>"; exit 1; }
+    ensure_lists || exit 1
+    mapfile -t real < <(expand)
+    apt-get install --reinstall -y "${real[@]}"
+    ;;
+  uninstall|remove|rm|un)
+    [ ${#args[@]} -eq 0 ] && { echo "Usage: pkg uninstall <packages>"; exit 1; }
+    mapfile -t real < <(expand)
+    apt-get remove -y "${real[@]}" || exit $?
+    if [ -f "$LIST" ]; then
+      for p in "${real[@]}"; do grep -vxF "$p" "$LIST" > "$LIST.tmp"; mv "$LIST.tmp" "$LIST"; done
+    fi
+    ;;
+  update|upgrade|up|u)
+    apt-get update && apt-get upgrade -y
+    ;;
+  search|s)
+    [ ${#args[@]} -eq 0 ] && { echo "Usage: pkg search <query>"; exit 1; }
+    ensure_lists || exit 1
+    apt-cache search "${args[@]}"
+    ;;
+  show)
+    ensure_lists || exit 1
+    apt-cache show "${args[@]}"
+    ;;
+  files)
+    dpkg -L "${args[@]}"
+    ;;
+  list-installed|li)
+    apt list --installed 2>/dev/null
+    ;;
+  list-all|la)
+    ensure_lists || exit 1
+    apt list 2>/dev/null
+    ;;
+  clean)
+    apt-get clean
+    ;;
+  ""|help|-h|--help)
+    usage
+    ;;
+  *)
+    echo "pkg: unknown command '$cmd'"; echo; usage; exit 1
+    ;;
+esac
